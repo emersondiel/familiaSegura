@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Cada grupo familiar é identificado pelo código único de convite (ex: FAM-8K4P2X)
+    match /family_groups/{groupCode} {
+      allow read, write: if isSignedIn() && groupCode.size() >= 6;
+
+      match /members/{memberId} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn()
+          && request.resource.data.id == memberId;
+        allow delete: if isSignedIn();
+      }
+
+      match /alerts/{alertId} {
+        allow read: if isSignedIn();
+        allow create, update: if isSignedIn();
+        allow delete: if isSignedIn();
+      }
+
+      match /emergency_sos/{docId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /safe_zones/{zoneId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /calendar_events/{eventId} {
+        allow read, write: if isSignedIn();
+      }
+    }
+  }
+}

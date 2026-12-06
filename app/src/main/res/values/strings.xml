@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Familia Segura GPS</string>
+    <string name="tab_map">Mapa</string>
+    <string name="tab_members">Membros</string>
+    <string name="tab_zones">Zonas</string>
+    <string name="tab_calendar">Agenda</string>
+    <string name="tab_alerts">Alertas</string>
+    <string name="tab_account">Conta</string>
+    <string name="sos_button">EMERGÊNCIA SOS</string>
+    <string name="group_title">Círculo Familiar</string>
+</resources>

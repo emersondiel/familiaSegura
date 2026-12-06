@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Fundo arredondado elegante em gradiente azul profundo -->
+    <path android:pathData="M16,4 H92 A12,12 0 0,1 104,16 V92 A12,12 0 0,1 92,104 H16 A12,12 0 0,1 4,92 V16 A12,12 0 0,1 16,4 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
+                android:type="linear">
+                <item android:color="#0B192C" android:offset="0.0" />
+                <item android:color="#1E3A8A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Anéis concêntricos de radar GPS sutil -->
+    <path
+        android:pathData="M54,20 A34,34 0 1,0 54,88 A34,34 0 1,0 54,20"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="1.2"
+        android:strokeAlpha="0.3"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M54,10 A44,44 0 1,0 54,98 A44,44 0 1,0 54,10"
+        android:strokeColor="#1E40AF"
+        android:strokeWidth="1.0"
+        android:strokeAlpha="0.4"
+        android:fillColor="#00000000" />
+
+    <!-- Escudo externo de proteção em gradiente ciano / azul -->
+    <path android:pathData="M54,16 C74,16 86,20 88,34 C88,60 74,78 54,90 C34,78 20,60 20,34 C22,20 34,16 54,16 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="54"
+                android:startY="16"
+                android:endX="54"
+                android:endY="90"
+                android:type="linear">
+                <item android:color="#38BDF8" android:offset="0.0" />
+                <item android:color="#0284C7" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Interior do escudo contrastante -->
+    <path
+        android:pathData="M54,20 C71,20 81,23 83,35 C83,57 71,73 54,83 C37,73 25,57 25,35 C27,23 37,20 54,20 Z"
+        android:fillColor="#0F172A"
+        android:fillAlpha="0.9" />
+
+    <!-- Marcador de Ponto GPS Central Branco/Brilhante -->
+    <path
+        android:pathData="M54,26 C43,26 34,35 34,46 C34,60 54,76 54,76 C54,76 74,60 74,46 C74,35 65,26 54,26 Z"
+        android:fillColor="#FFFFFF" />
+
+    <!-- Centro azul do marcador -->
+    <path
+        android:pathData="M54,34 C47.37,34 42,39.37 42,46 C42,52.63 47.37,58 54,58 C60.63,58 66,52.63 66,46 C66,39.37 60.63,34 54,34 Z"
+        android:fillColor="#0284C7" />
+
+    <!-- Silhueta da Família Protegida (Responsável e Filho) -->
+    <!-- Cabeça do responsável -->
+    <path
+        android:pathData="M50,42 A3.2,3.2 0 1,0 50,35.6 A3.2,3.2 0 1,0 50,42 Z"
+        android:fillColor="#FFFFFF" />
+    <!-- Cabeça da criança -->
+    <path
+        android:pathData="M58,44.5 A2.2,2.2 0 1,0 58,40.1 A2.2,2.2 0 1,0 58,44.5 Z"
+        android:fillColor="#38BDF8" />
+    <!-- Corpo do responsável -->
+    <path
+        android:pathData="M45,53 C45,49 48,46 51,46 C52.4,46 53.6,46.5 54.4,47.2 C53.4,48.4 52.8,49.8 52.8,51.4 L52.8,53 Z"
+        android:fillColor="#FFFFFF" />
+    <!-- Corpo da criança -->
+    <path
+        android:pathData="M54.5,53 L54.5,51.2 C54.5,49.2 56.1,47.8 58,47.8 C59.9,47.8 61.5,49.2 61.5,51.2 L61.5,53 Z"
+        android:fillColor="#38BDF8" />
+</vector>
