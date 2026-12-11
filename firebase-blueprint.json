@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "FamilyGroup": {
+      "title": "FamilyGroup",
+      "description": "Grupo familiar identificado pelo código único de convite (ex: FAM-8K4P2X) com lista limitada de UIDs autenticados.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Identificador lógico do grupo" },
+        "name": { "type": "string", "description": "Nome exibido da família" },
+        "inviteCode": { "type": "string", "description": "Código canônico de convite igual ao ID do documento" },
+        "adminMemberId": { "type": "string", "description": "ID do membro administrador" },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID do criador do grupo" },
+        "memberUids": { "type": "array", "description": "Lista limitada (máx. 10) de Firebase Auth UIDs membros do grupo" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Timestamp do servidor na criação (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Timestamp do servidor na última atualização (FieldValue.serverTimestamp())" }
+      },
+      "required": ["id", "name", "inviteCode", "adminMemberId", "ownerUid", "memberUids", "createdAt", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Estado em tempo real de localização, bateria, modo fantasma e status de um membro do grupo familiar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "firebaseUid": { "type": "string" },
+        "fcmToken": { "type": "string" },
+        "name": { "type": "string" },
+        "relationship": { "type": "string" },
+        "role": { "type": "string" },
+        "avatarColorHex": { "type": "string" },
+        "avatarInitials": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "batteryPercent": { "type": "integer" },
+        "isCharging": { "type": "boolean" },
+        "isOnline": { "type": "boolean" },
+        "speedKmh": { "type": "number" },
+        "headingDegrees": { "type": "number" },
+        "lastSeenTimestamp": { "type": "integer" },
+        "isGhostMode": { "type": "boolean" },
+        "ghostModeUntilMillis": { "type": "integer" },
+        "isAdmin": { "type": "boolean" },
+        "currentZoneName": { "type": "string" },
+        "email": { "type": "string" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PENDING_INVITE", "OFFLINE"] },
+        "isLiveSharingTemporary": { "type": "boolean" },
+        "temporaryShareDestination": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "id", "firebaseUid", "name", "relationship", "role", "avatarColorHex", "avatarInitials",
+        "latitude", "longitude", "batteryPercent", "isCharging", "isOnline", "speedKmh",
+        "headingDegrees", "lastSeenTimestamp", "isGhostMode", "isAdmin", "status",
+        "isLiveSharingTemporary", "updatedAt"
+      ]
+    },
+    "AlertEvent": {
+      "title": "AlertEvent",
+      "description": "Evento de alerta familiar (SOS, geofence, bateria baixa, aviso administrativo, alarme sonoro, agenda).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "memberId": { "type": "string" },
+        "memberName": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "timestamp": { "type": "integer" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "isRead": { "type": "boolean" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "serverTime": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["id", "senderUid", "memberId", "memberName", "type", "title", "description", "timestamp", "severity", "isRead", "latitude", "longitude", "serverTime"]
+    },
+    "EmergencySos": {
+      "title": "EmergencySos",
+      "description": "Estado mais recente de disparo de emergência SOS do grupo familiar.",
+      "type": "object",
+      "properties": {
+        "active": { "type": "boolean" },
+        "alertId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "timestamp": { "type": "integer" },
+        "serverTime": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["active", "alertId", "senderId", "senderUid", "senderName", "latitude", "longitude", "timestamp", "serverTime"]
+    },
+    "SafeZone": {
+      "title": "SafeZone",
+      "description": "Zona segura (geofence) compartilhada pelo grupo familiar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "alertOnEnter": { "type": "boolean" },
+        "alertOnExit": { "type": "boolean" },
+        "colorHex": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["id", "ownerUid", "name", "category", "latitude", "longitude", "radiusMeters", "alertOnEnter", "alertOnExit", "colorHex", "updatedAt"]
+    },
+    "FamilyCalendarEvent": {
+      "title": "FamilyCalendarEvent",
+      "description": "Compromisso da agenda compartilhada do grupo familiar.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "dateMillis": { "type": "integer" },
+        "timeString": { "type": "string" },
+        "endTimeString": { "type": "string" },
+        "recurrenceType": { "type": "string" },
+        "recurrenceDaysOfWeek": { "type": "array" },
+        "locationName": { "type": "string" },
+        "safeZoneId": { "type": "string" },
+        "assignedMemberId": { "type": "string" },
+        "assignedMemberName": { "type": "string" },
+        "invitedMemberIds": { "type": "array" },
+        "invitedMemberNames": { "type": "array" },
+        "category": { "type": "string" },
+        "isCompleted": { "type": "boolean" },
+        "reminderEnabled": { "type": "boolean" },
+        "reminderMinutesBefore": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["id", "ownerUid", "title", "description", "dateMillis", "timeString", "recurrenceType", "recurrenceDaysOfWeek", "invitedMemberIds", "invitedMemberNames", "category", "isCompleted", "reminderEnabled", "reminderMinutesBefore", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/family_groups/{groupCode}": {
+      "schema": { "$ref": "#/entities/FamilyGroup" },
+      "description": "Metadados e lista limitada de membros autenticados de cada grupo familiar."
+    },
+    "/family_groups/{groupCode}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Localização, bateria e status em tempo real de cada membro do grupo."
+    },
+    "/family_groups/{groupCode}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertEvent" },
+      "description": "Feed em tempo real de alertas da família."
+    },
+    "/family_groups/{groupCode}/emergency_sos/{docId}": {
+      "schema": { "$ref": "#/entities/EmergencySos" },
+      "description": "Último disparo de SOS de emergência do grupo."
+    },
+    "/family_groups/{groupCode}/safe_zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/SafeZone" },
+      "description": "Zonas seguras (geofences) configuradas pela família."
+    },
+    "/family_groups/{groupCode}/calendar_events/{eventId}": {
+      "schema": { "$ref": "#/entities/FamilyCalendarEvent" },
+      "description": "Compromissos da agenda familiar compartilhada."
+    }
+  }
+}

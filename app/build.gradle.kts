@@ -37,7 +37,9 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    manifestPlaceholders["MAPS_API_KEY"] = resolveSecret("MAPS_API_KEY")
+    val mapsApiKey = resolveSecret("MAPS_API_KEY")
+    manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
+    buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
 
     val rcApiKey = resolveSecret("REVENUECAT_API_KEY")
     buildConfigField("String", "REVENUECAT_API_KEY", "\"$rcApiKey\"")
@@ -110,6 +112,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("MAPS_API_KEY")
   ignoreList.add("REVENUECAT_API_KEY")
   ignoreList.add("FIREBASE_PROJECT_ID")
   ignoreList.add("FIREBASE_API_KEY")
@@ -148,6 +151,9 @@ dependencies {
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
+  implementation(libs.androidx.credentials)
+  implementation(libs.androidx.credentials.play.services)
+  implementation(libs.googleid)
   implementation(libs.firebase.messaging)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)

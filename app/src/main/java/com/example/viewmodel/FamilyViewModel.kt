@@ -28,6 +28,8 @@ import com.example.util.CalendarNotificationHelper
 import com.example.data.model.HistoryRetentionPeriod
 import com.example.data.model.TemporaryShareSession
 import com.example.util.SoundAlertManager
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,6 +155,27 @@ class FamilyViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
+        // Sincroniza dados básicos do usuário autenticado via Google Sign-In
+        Firebase.auth.currentUser?.let { firebaseUser ->
+            SessionPreferencesManager.setFirebaseUid(application, firebaseUser.uid)
+            val existingProfile = SessionPreferencesManager.getUserProfile(application)
+            val resolvedName = if (existingProfile.name == "Você" && !firebaseUser.displayName.isNullOrBlank()) {
+                firebaseUser.displayName!!.trim()
+            } else {
+                existingProfile.name
+            }
+            val resolvedEmail = firebaseUser.email?.takeIf { it.isNotBlank() } ?: existingProfile.email
+            SessionPreferencesManager.saveUserProfile(
+                context = application,
+                name = resolvedName,
+                email = resolvedEmail,
+                relationship = existingProfile.relationship,
+                role = existingProfile.role,
+                isAdmin = existingProfile.isAdmin
+            )
+            _temporaryShareSession.value = _temporaryShareSession.value.copy(memberName = resolvedName)
+        }
+
         viewModelScope.launch {
             val profile = SessionPreferencesManager.getUserProfile(application)
             repository.initializeDefaultDataIfEmpty(
@@ -163,17 +186,12 @@ class FamilyViewModel(application: Application) : AndroidViewModel(application) 
                 userEmail = profile.email,
                 isAdmin = profile.isAdmin
             )
-            // Publica perfil inicial no grupo ativo se a nuvem estiver configurada
-            repository.getMemberById(currentUserId)?.let { me ->
-                firestoreSync.publishDeviceLocation(_familyGroup.value.inviteCode, me)
-            }
+            // Inicializa sincronização Cloud Firestore somente após garantir perfil local
+            startFirestoreSyncForGroup(_familyGroup.value.inviteCode)
         }
 
         RevenueCatManager.initialize(application, userId = currentUserId)
         LocationServiceManager.setDiscreetHardwareSosEnabled(_isDiscreetHardwareSosEnabled.value)
-
-        // Initialize Cloud Firestore real-time synchronization for family group
-        startFirestoreSyncForGroup(_familyGroup.value.inviteCode)
 
         // Listen to breadcrumbs for selected member, filtered by active retention period (0h tempo real, 24h padrão, até 30d no Premium)
         viewModelScope.launch {
@@ -215,82 +233,96 @@ class FamilyViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startFirestoreSyncForGroup(groupCode: String) {
         val cleanCode = groupCode.trim().uppercase()
-        firestoreSync.publishGroup(_familyGroup.value.copy(inviteCode = cleanCode))
+        firestoreSync.stopAllListeners()
+        firestoreSync.ensureGroupMembership(_familyGroup.value.copy(inviteCode = cleanCode)) {
+            viewModelScope.launch {
+                repository.getMemberById(currentUserId)?.let { me ->
+                    firestoreSync.publishDeviceLocation(cleanCode, me)
+                }
+            }
 
-        firestoreSync.startObservingMembers(
-            groupId = cleanCode,
-            currentUserId = currentUserId,
-            onMemberUpdated = { cloudMember ->
-                viewModelScope.launch {
-                    repository.upsertMemberFromCloud(cloudMember)
-                }
-            },
-            onMemberRemoved = { memberId ->
-                viewModelScope.launch {
-                    repository.removeMember(memberId)
-                }
-            },
-            onCurrentUserGhostOverride = { remoteGhost ->
-                viewModelScope.launch {
-                    val localMe = repository.getMemberById(currentUserId)
-                    if (localMe != null && localMe.isGhostMode != remoteGhost) {
-                        repository.toggleGhostMode(currentUserId, remoteGhost)
-                        if (!remoteGhost) {
-                            _statusMessage.value = "👑 Modo Fantasma desativado remotamente pelo Administrador da família."
+            firestoreSync.startObservingMembers(
+                groupId = cleanCode,
+                currentUserId = currentUserId,
+                onMemberUpdated = { cloudMember ->
+                    viewModelScope.launch {
+                        repository.upsertMemberFromCloud(cloudMember)
+                    }
+                },
+                onMemberRemoved = { memberId ->
+                    viewModelScope.launch {
+                        repository.removeMember(memberId)
+                    }
+                },
+                onCurrentUserGhostOverride = { remoteGhost ->
+                    viewModelScope.launch {
+                        val localMe = repository.getMemberById(currentUserId)
+                        if (localMe != null && localMe.isGhostMode != remoteGhost) {
+                            repository.toggleGhostMode(currentUserId, remoteGhost)
+                            if (!remoteGhost) {
+                                _statusMessage.value = "👑 Modo Fantasma desativado remotamente pelo Administrador da família."
+                            }
                         }
                     }
                 }
-            }
-        )
+            )
 
-        firestoreSync.startObservingAlerts(
-            groupId = cleanCode,
-            onAlertReceived = { remoteAlert, isLiveEvent ->
-                viewModelScope.launch {
-                    repository.insertRemoteAlert(remoteAlert)
-                    // Se outro familiar disparou Alarme Sonoro direcionado a este aparelho, toca a sirene!
-                    if (isLiveEvent && remoteAlert.type == AlertType.SOUND_ALERT && remoteAlert.memberId == currentUserId) {
-                        SoundAlertManager.triggerSoundAlert(
-                            context = getApplication(),
-                            targetMemberName = remoteAlert.memberName,
-                            durationSeconds = 15
-                        ) {
-                            _statusMessage.value = "Aviso sonoro finalizado."
+            firestoreSync.startObservingAlerts(
+                groupId = cleanCode,
+                onAlertReceived = { remoteAlert, isLiveEvent ->
+                    viewModelScope.launch {
+                        repository.insertRemoteAlert(remoteAlert)
+                        // Se outro familiar disparou Alarme Sonoro direcionado a este aparelho, toca a sirene!
+                        if (isLiveEvent && remoteAlert.type == AlertType.SOUND_ALERT && remoteAlert.memberId == currentUserId) {
+                            SoundAlertManager.triggerSoundAlert(
+                                context = getApplication(),
+                                targetMemberName = remoteAlert.memberName,
+                                durationSeconds = 15
+                            ) {
+                                _statusMessage.value = "Aviso sonoro finalizado."
+                            }
+                        } else if (isLiveEvent && remoteAlert.type == AlertType.SOS && remoteAlert.memberId != currentUserId) {
+                            _statusMessage.value = "🚨 EMERGÊNCIA: ${remoteAlert.memberName} acionou o SOS!"
                         }
-                    } else if (isLiveEvent && remoteAlert.type == AlertType.SOS && remoteAlert.memberId != currentUserId) {
-                        _statusMessage.value = "🚨 EMERGÊNCIA: ${remoteAlert.memberName} acionou o SOS!"
                     }
                 }
-            }
-        )
+            )
 
-        firestoreSync.startObservingSafeZones(
-            groupId = cleanCode,
-            onZoneUpdated = { remoteZone ->
-                viewModelScope.launch {
-                    repository.addSafeZone(remoteZone)
+            firestoreSync.startObservingSafeZones(
+                groupId = cleanCode,
+                onZoneUpdated = { remoteZone ->
+                    viewModelScope.launch {
+                        repository.addSafeZone(remoteZone)
+                    }
+                },
+                onZoneRemoved = { zoneId ->
+                    viewModelScope.launch {
+                        repository.deleteSafeZone(zoneId)
+                    }
                 }
-            },
-            onZoneRemoved = { zoneId ->
-                viewModelScope.launch {
-                    repository.deleteSafeZone(zoneId)
-                }
-            }
-        )
+            )
 
-        firestoreSync.startObservingCalendarEvents(
-            groupId = cleanCode,
-            onEventUpdated = { remoteEvent ->
-                viewModelScope.launch {
-                    repository.addCalendarEvent(remoteEvent)
+            firestoreSync.startObservingCalendarEvents(
+                groupId = cleanCode,
+                onEventUpdated = { remoteEvent ->
+                    viewModelScope.launch {
+                        repository.addCalendarEvent(remoteEvent)
+                    }
+                },
+                onEventRemoved = { eventId ->
+                    viewModelScope.launch {
+                        repository.deleteCalendarEvent(eventId)
+                    }
                 }
-            },
-            onEventRemoved = { eventId ->
-                viewModelScope.launch {
-                    repository.deleteCalendarEvent(eventId)
-                }
-            }
-        )
+            )
+        }
+    }
+
+    fun prepareForSignOut() {
+        simulationJob?.cancel()
+        simulationJob = null
+        _isSimulationActive.value = false
+        firestoreSync.stopAllListeners()
     }
 
     val uiState: StateFlow<FamilyUiState> = combine(

@@ -2,37 +2,318 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
-    // Cada grupo familiar é identificado pelo código único de convite (ex: FAM-8K4P2X)
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidGroupCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 32 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isGroupMember(groupCode) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/family_groups/$(groupCode)) &&
+        request.auth.uid in get(/databases/$(database)/documents/family_groups/$(groupCode)).data.memberUids;
+    }
+
+    function isValidFamilyGroup(data, groupCode) {
+      return data.keys().hasAll(['id', 'name', 'inviteCode', 'adminMemberId', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'inviteCode', 'adminMemberId', 'ownerUid', 'memberUids', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.inviteCode is string && data.inviteCode == groupCode &&
+        data.adminMemberId is string && data.adminMemberId.size() >= 1 && data.adminMemberId.size() <= 128 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+        data.memberUids[0] is string &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll([
+          'id', 'firebaseUid', 'name', 'relationship', 'role', 'avatarColorHex', 'avatarInitials',
+          'latitude', 'longitude', 'batteryPercent', 'isCharging', 'isOnline', 'speedKmh',
+          'headingDegrees', 'lastSeenTimestamp', 'isGhostMode', 'isAdmin', 'status',
+          'isLiveSharingTemporary', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'firebaseUid', 'fcmToken', 'name', 'relationship', 'role', 'avatarColorHex',
+          'avatarInitials', 'latitude', 'longitude', 'batteryPercent', 'isCharging', 'isOnline',
+          'speedKmh', 'headingDegrees', 'lastSeenTimestamp', 'isGhostMode', 'ghostModeUntilMillis',
+          'isAdmin', 'currentZoneName', 'email', 'status', 'isLiveSharingTemporary',
+          'temporaryShareDestination', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == memberId &&
+        data.firebaseUid is string && data.firebaseUid.size() <= 128 &&
+        (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.relationship is string && data.relationship.size() >= 1 && data.relationship.size() <= 60 &&
+        data.role is string && data.role.size() >= 1 && data.role.size() <= 60 &&
+        data.avatarColorHex is string && data.avatarColorHex.size() >= 4 && data.avatarColorHex.size() <= 16 &&
+        data.avatarInitials is string && data.avatarInitials.size() >= 1 && data.avatarInitials.size() <= 4 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+        data.isCharging is bool &&
+        data.isOnline is bool &&
+        data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 500 &&
+        data.headingDegrees is number && data.headingDegrees >= -360 && data.headingDegrees <= 360 &&
+        data.lastSeenTimestamp is int && data.lastSeenTimestamp >= 0 &&
+        data.isGhostMode is bool &&
+        (!('ghostModeUntilMillis' in data) || (data.ghostModeUntilMillis is int && data.ghostModeUntilMillis >= 0)) &&
+        data.isAdmin is bool &&
+        (!('currentZoneName' in data) || (data.currentZoneName is string && data.currentZoneName.size() <= 100)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.status is string && data.status in ['ACTIVE', 'PENDING_INVITE', 'OFFLINE'] &&
+        data.isLiveSharingTemporary is bool &&
+        (!('temporaryShareDestination' in data) || (data.temporaryShareDestination is string && data.temporaryShareDestination.size() <= 120)) &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAlert(data, alertId) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'memberId', 'memberName', 'type', 'title', 'description',
+          'timestamp', 'severity', 'isRead', 'latitude', 'longitude', 'serverTime'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderUid', 'memberId', 'memberName', 'type', 'title', 'description',
+          'timestamp', 'severity', 'isRead', 'latitude', 'longitude', 'serverTime'
+        ]) &&
+        data.id is string && data.id == alertId &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.memberId is string && data.memberId.size() <= 128 &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 120 &&
+        data.type is string && data.type.size() >= 1 && data.type.size() <= 40 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.timestamp is int && data.timestamp >= 0 &&
+        data.severity is string && data.severity in ['INFO', 'WARNING', 'CRITICAL'] &&
+        data.isRead is bool &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.serverTime is timestamp && data.serverTime <= request.time;
+    }
+
+    function isValidEmergencySos(data) {
+      return data.keys().hasAll([
+          'active', 'alertId', 'senderId', 'senderUid', 'senderName',
+          'latitude', 'longitude', 'timestamp', 'serverTime'
+        ]) &&
+        data.keys().hasOnly([
+          'active', 'alertId', 'senderId', 'senderUid', 'senderName',
+          'latitude', 'longitude', 'timestamp', 'serverTime'
+        ]) &&
+        data.active is bool &&
+        data.alertId is string && data.alertId.size() >= 1 && data.alertId.size() <= 128 &&
+        data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.timestamp is int && data.timestamp >= 0 &&
+        data.serverTime is timestamp && data.serverTime <= request.time;
+    }
+
+    function isValidSafeZone(data, zoneId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'name', 'category', 'latitude', 'longitude',
+          'radiusMeters', 'alertOnEnter', 'alertOnExit', 'colorHex', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'name', 'category', 'latitude', 'longitude',
+          'radiusMeters', 'alertOnEnter', 'alertOnExit', 'colorHex', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == zoneId &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+        data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+        data.radiusMeters is number && data.radiusMeters >= 10 && data.radiusMeters <= 50000 &&
+        data.alertOnEnter is bool &&
+        data.alertOnExit is bool &&
+        data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 16 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCalendarEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'title', 'description', 'dateMillis', 'timeString',
+          'recurrenceType', 'recurrenceDaysOfWeek', 'invitedMemberIds', 'invitedMemberNames',
+          'category', 'isCompleted', 'reminderEnabled', 'reminderMinutesBefore', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'title', 'description', 'dateMillis', 'timeString', 'endTimeString',
+          'recurrenceType', 'recurrenceDaysOfWeek', 'locationName', 'safeZoneId',
+          'assignedMemberId', 'assignedMemberName', 'invitedMemberIds', 'invitedMemberNames',
+          'category', 'isCompleted', 'reminderEnabled', 'reminderMinutesBefore', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == eventId &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.dateMillis is int && data.dateMillis >= 0 &&
+        data.timeString is string && data.timeString.size() >= 1 && data.timeString.size() <= 16 &&
+        (!('endTimeString' in data) || (data.endTimeString is string && data.endTimeString.size() <= 16)) &&
+        data.recurrenceType is string && data.recurrenceType in ['NONE', 'DAILY', 'WORKDAYS', 'WEEKLY'] &&
+        data.recurrenceDaysOfWeek is list && data.recurrenceDaysOfWeek.size() <= 7 &&
+        (data.recurrenceDaysOfWeek.size() == 0 || data.recurrenceDaysOfWeek[0] is int) &&
+        (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 120)) &&
+        (!('safeZoneId' in data) || (data.safeZoneId is string && data.safeZoneId.size() <= 128)) &&
+        (!('assignedMemberId' in data) || (data.assignedMemberId is string && data.assignedMemberId.size() <= 128)) &&
+        (!('assignedMemberName' in data) || (data.assignedMemberName is string && data.assignedMemberName.size() <= 80)) &&
+        data.invitedMemberIds is list && data.invitedMemberIds.size() <= 15 &&
+        (data.invitedMemberIds.size() == 0 || data.invitedMemberIds[0] is string) &&
+        data.invitedMemberNames is list && data.invitedMemberNames.size() <= 15 &&
+        (data.invitedMemberNames.size() == 0 || data.invitedMemberNames[0] is string) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.isCompleted is bool &&
+        data.reminderEnabled is bool &&
+        data.reminderMinutesBefore is int && data.reminderMinutesBefore >= 0 && data.reminderMinutesBefore <= 10080 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     match /family_groups/{groupCode} {
-      allow read, write: if isSignedIn() && groupCode.size() >= 6;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow get: if isSignedIn() && isValidGroupCode(groupCode) && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+        isValidGroupCode(groupCode) &&
+        isValidFamilyGroup(incoming(), groupCode) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().memberUids.size() == 1 &&
+        request.auth.uid in incoming().memberUids;
+
+      allow update: if isSignedIn() &&
+        isValidGroupCode(groupCode) &&
+        isValidFamilyGroup(incoming(), groupCode) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().inviteCode == existing().inviteCode &&
+        (
+          // Action 1: Existing member updates group metadata
+          (
+            request.auth.uid in existing().memberUids &&
+            incoming().memberUids == existing().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'adminMemberId', 'updatedAt'])
+          ) ||
+          // Action 2: Authenticated user joins group using its inviteCode (adds only own UID)
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          ) ||
+          // Action 3: Non-owner member leaves group (removes only own UID)
+          (
+            request.auth.uid in existing().memberUids &&
+            request.auth.uid != existing().ownerUid &&
+            !(request.auth.uid in incoming().memberUids) &&
+            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidGroupCode(groupCode) && existing().ownerUid == request.auth.uid;
 
       match /members/{memberId} {
-        allow read: if isSignedIn();
-        allow create, update: if isSignedIn()
-          && request.resource.data.id == memberId;
-        allow delete: if isSignedIn();
+        allow list: if isValidGroupCode(groupCode) && isGroupMember(groupCode);
+        allow get: if isValidGroupCode(groupCode) && isValidId(memberId) && isGroupMember(groupCode);
+        allow create: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(memberId) &&
+          isValidMember(incoming(), memberId) && isGroupMember(groupCode);
+        allow update: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(memberId) &&
+          isValidMember(incoming(), memberId) && isGroupMember(groupCode) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'firebaseUid', 'fcmToken', 'name', 'relationship', 'role', 'avatarColorHex',
+            'avatarInitials', 'latitude', 'longitude', 'batteryPercent', 'isCharging', 'isOnline',
+            'speedKmh', 'headingDegrees', 'lastSeenTimestamp', 'isGhostMode', 'ghostModeUntilMillis',
+            'isAdmin', 'currentZoneName', 'email', 'status', 'isLiveSharingTemporary',
+            'temporaryShareDestination', 'updatedAt'
+          ]);
+        allow delete: if isValidGroupCode(groupCode) && isValidId(memberId) && isGroupMember(groupCode);
       }
 
       match /alerts/{alertId} {
-        allow read: if isSignedIn();
-        allow create, update: if isSignedIn();
-        allow delete: if isSignedIn();
+        allow list: if isValidGroupCode(groupCode) && isGroupMember(groupCode);
+        allow get: if isValidGroupCode(groupCode) && isValidId(alertId) && isGroupMember(groupCode);
+        allow create: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(alertId) &&
+          isValidAlert(incoming(), alertId) && isGroupMember(groupCode);
+        allow update: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(alertId) &&
+          isValidAlert(incoming(), alertId) && isGroupMember(groupCode) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'serverTime']);
+        allow delete: if isValidGroupCode(groupCode) && isValidId(alertId) && isGroupMember(groupCode);
       }
 
       match /emergency_sos/{docId} {
-        allow read, write: if isSignedIn();
+        allow list: if isValidGroupCode(groupCode) && isGroupMember(groupCode);
+        allow get: if isValidGroupCode(groupCode) && isValidId(docId) && isGroupMember(groupCode);
+        allow create: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(docId) &&
+          isValidEmergencySos(incoming()) && isGroupMember(groupCode);
+        allow update: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(docId) &&
+          isValidEmergencySos(incoming()) && isGroupMember(groupCode) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'active', 'alertId', 'senderId', 'senderUid', 'senderName',
+            'latitude', 'longitude', 'timestamp', 'serverTime'
+          ]);
+        allow delete: if isValidGroupCode(groupCode) && isValidId(docId) && isGroupMember(groupCode);
       }
 
       match /safe_zones/{zoneId} {
-        allow read, write: if isSignedIn();
+        allow list: if isValidGroupCode(groupCode) && isGroupMember(groupCode);
+        allow get: if isValidGroupCode(groupCode) && isValidId(zoneId) && isGroupMember(groupCode);
+        allow create: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(zoneId) &&
+          isValidSafeZone(incoming(), zoneId) &&
+          incoming().ownerUid == request.auth.uid &&
+          isGroupMember(groupCode);
+        allow update: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(zoneId) &&
+          isValidSafeZone(incoming(), zoneId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          isGroupMember(groupCode) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'category', 'latitude', 'longitude', 'radiusMeters',
+            'alertOnEnter', 'alertOnExit', 'colorHex', 'updatedAt'
+          ]);
+        allow delete: if isValidGroupCode(groupCode) && isValidId(zoneId) && isGroupMember(groupCode);
       }
 
       match /calendar_events/{eventId} {
-        allow read, write: if isSignedIn();
+        allow list: if isValidGroupCode(groupCode) && isGroupMember(groupCode);
+        allow get: if isValidGroupCode(groupCode) && isValidId(eventId) && isGroupMember(groupCode);
+        allow create: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(eventId) &&
+          isValidCalendarEvent(incoming(), eventId) &&
+          incoming().ownerUid == request.auth.uid &&
+          isGroupMember(groupCode);
+        allow update: if isSignedIn() && isValidGroupCode(groupCode) && isValidId(eventId) &&
+          isValidCalendarEvent(incoming(), eventId) &&
+          incoming().ownerUid == existing().ownerUid &&
+          isGroupMember(groupCode) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'dateMillis', 'timeString', 'endTimeString',
+            'recurrenceType', 'recurrenceDaysOfWeek', 'locationName', 'safeZoneId',
+            'assignedMemberId', 'assignedMemberName', 'invitedMemberIds', 'invitedMemberNames',
+            'category', 'isCompleted', 'reminderEnabled', 'reminderMinutesBefore', 'updatedAt'
+          ]);
+        allow delete: if isValidGroupCode(groupCode) && isValidId(eventId) && isGroupMember(groupCode);
       }
     }
   }

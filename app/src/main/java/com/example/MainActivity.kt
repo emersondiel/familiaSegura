@@ -6,12 +6,21 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
-import androidx.activity.viewModels
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.key
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.service.DiscreetHardwareSosDetector
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.authStateFlow
+import com.example.ui.screens.signOutWithCredentialManager
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -145,7 +154,7 @@ enum class AppTab(val titleResId: Int) {
 
 class MainActivity : ComponentActivity() {
     private var hardwareSosDetector: DiscreetHardwareSosDetector? = null
-    private val familyViewModel: FamilyViewModel by viewModels()
+    private var activeHardwareSosTrigger: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,12 +162,16 @@ class MainActivity : ComponentActivity() {
 
         // Detector de SOS por Hardware em primeiro plano (3x botões de volume)
         hardwareSosDetector = DiscreetHardwareSosDetector(this) {
-            familyViewModel.triggerSilentDiscreetSos()
+            activeHardwareSosTrigger?.invoke()
         }
 
         setContent {
             MyApplicationTheme {
-                MainAppScreen(viewModel = familyViewModel)
+                AppRootNavigation(
+                    onRegisterHardwareSosTrigger = { trigger ->
+                        activeHardwareSosTrigger = trigger
+                    }
+                )
             }
         }
     }
@@ -175,11 +188,56 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+fun AppRootNavigation(
+    onRegisterHardwareSosTrigger: ((() -> Unit)?) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val authFlow = remember { Firebase.auth.authStateFlow() }
+    val currentUser by authFlow.collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        DisposableEffect(Unit) {
+            onRegisterHardwareSosTrigger(null)
+            onDispose { }
+        }
+        AuthScreen(onAuthSuccess = {})
+    } else {
+        key(user.uid) {
+            val familyViewModel: FamilyViewModel = viewModel(
+                key = user.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        FamilyViewModel(checkNotNull(this[APPLICATION_KEY]))
+                    }
+                }
+            )
+            DisposableEffect(familyViewModel) {
+                onRegisterHardwareSosTrigger { familyViewModel.triggerSilentDiscreetSos() }
+                onDispose { onRegisterHardwareSosTrigger(null) }
+            }
+            MainAppScreen(
+                viewModel = familyViewModel,
+                onSignOut = {
+                    signOutWithCredentialManager(
+                        context = context,
+                        scope = scope,
+                        onBeforeSignOut = { familyViewModel.prepareForSignOut() }
+                    )
+                }
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalPermissionsApi::class)
 @SuppressLint("MissingPermission")
 @Composable
 fun MainAppScreen(
-    viewModel: FamilyViewModel = viewModel()
+    viewModel: FamilyViewModel,
+    onSignOut: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -188,6 +246,10 @@ fun MainAppScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(AppTab.MAP) }
+
+    BackHandler(enabled = currentTab != AppTab.MAP && currentTab != AppTab.ACCOUNT) {
+        currentTab = AppTab.MAP
+    }
 
     // Dialog & Sheet States
     var showEmergencyGuideDialog by remember { mutableStateOf(false) }
@@ -614,7 +676,7 @@ fun MainAppScreen(
                         onOpenPaywall = {
                             showPaywall = true
                         },
-                        isLocationPermissionGranted = fineLocationGranted,
+                        isLocationPermissionGranted = anyLocationPermissionGranted,
                         shouldShowPermissionRationale = locationPermissionsState.shouldShowRationale,
                         onOpenAppSettings = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -745,7 +807,8 @@ fun MainAppScreen(
                         onRemoveExtraMember = { viewModel.removeExtraMemberSlot() },
                         onSetHistoryRetention = { viewModel.setHistoryRetention(it) },
                         onClearDemoData = { viewModel.clearDemoData() },
-                        onRestoreDemoData = { viewModel.restoreDemoData() }
+                        onRestoreDemoData = { viewModel.restoreDemoData() },
+                        onSignOut = onSignOut
                     )
                 }
             }

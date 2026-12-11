@@ -2,7 +2,7 @@ package com.example.data.remote
 
 import android.content.Context
 import android.util.Log
-import com.example.BuildConfig
+import com.example.R
 import com.example.data.local.SessionPreferencesManager
 import com.example.data.model.AlertEvent
 import com.example.data.model.AlertSeverity
@@ -12,12 +12,12 @@ import com.example.data.model.FamilyCalendarEvent
 import com.example.data.model.FamilyGroup
 import com.example.data.model.FamilyMember
 import com.example.data.model.SafeZone
-import com.google.firebase.FirebaseApp
-import com.google.firebase.FirebaseOptions
-import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.PersistentCacheSettings
@@ -29,7 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class FirestoreSyncState(val label: String, val isConnected: Boolean) {
     CONNECTING("Conectando ao Cloud Firestore...", false),
     SYNCED("Cloud Firestore Sincronizado", true),
-    LOCAL_PERSISTENCE("Modo Local (Configure o Firebase)", false),
+    LOCAL_PERSISTENCE("Aguardando login Google", false),
     ERROR("Erro na Nuvem", false)
 }
 
@@ -51,54 +51,39 @@ class FirestoreSyncService(private val context: Context) {
         initialize()
     }
 
-    fun isCloudAvailable(): Boolean = isInitialized && firestore != null
+    private fun currentAuthenticatedUid(): String? {
+        return try {
+            Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun isCloudAvailable(): Boolean = isInitialized && firestore != null && currentAuthenticatedUid() != null
 
     /**
-     * Inicializa o Firebase somente quando credenciais reais estiverem presentes
-     * (via google-services.json nativo ou variáveis FIREBASE_* no .env/local.properties),
-     * autenticando o dispositivo via FirebaseAuth para cumprir regras de segurança em produção.
+     * Inicializa o Cloud Firestore usando exclusivamente o database ID provisionado
+     * em R.string.firestore_database_id (nunca o banco "(default)").
+     * A autenticação é gerenciada na camada de UI via Google Sign-In (Credential Manager).
      */
     @Synchronized
     private fun initialize(): Boolean {
+        val uid = currentAuthenticatedUid()
+        if (uid == null) {
+            _syncState.value = FirestoreSyncState.LOCAL_PERSISTENCE
+            return false
+        }
+
         if (isInitialized && firestore != null) return true
 
         return try {
-            val existingApps = FirebaseApp.getApps(context)
-            if (existingApps.isEmpty()) {
-                val projectId = BuildConfig.FIREBASE_PROJECT_ID.trim()
-                val apiKey = BuildConfig.FIREBASE_API_KEY.trim()
-                val appId = BuildConfig.FIREBASE_APPLICATION_ID.trim()
-
-                val hasValidEnvConfig = projectId.isNotBlank() &&
-                        apiKey.isNotBlank() &&
-                        !apiKey.contains("Placeholder", ignoreCase = true) &&
-                        projectId != "familytracker-cloud"
-
-                if (!hasValidEnvConfig) {
-                    _syncState.value = FirestoreSyncState.LOCAL_PERSISTENCE
-                    Log.i(tag, "Credenciais Firebase não configuradas (adicione google-services.json ou FIREBASE_* no .env). Operando em persistência local Room.")
-                    return false
-                }
-
-                val optionsBuilder = FirebaseOptions.Builder()
-                    .setProjectId(projectId)
-                    .setApiKey(apiKey)
-                    .setApplicationId(appId.ifBlank { "1:000000000000:android:familiasegura" })
-
-                FirebaseApp.initializeApp(context.applicationContext, optionsBuilder.build())
-            } else {
-                // Verifica se o app existente não foi criado com chave placeholder antiga
-                val defaultApp = FirebaseApp.getInstance()
-                val currentKey = defaultApp.options.apiKey ?: ""
-                if (currentKey.isBlank() || currentKey.contains("Placeholder", ignoreCase = true)) {
-                    _syncState.value = FirestoreSyncState.LOCAL_PERSISTENCE
-                    return false
-                }
+            val databaseId = context.applicationContext.getString(R.string.firestore_database_id).trim()
+            if (databaseId.isBlank()) {
+                _syncState.value = FirestoreSyncState.LOCAL_PERSISTENCE
+                return false
             }
 
-            ensureAnonymousFirebaseAuth()
-
-            val db = FirebaseFirestore.getInstance()
+            val db = FirebaseFirestore.getInstance(databaseId)
             try {
                 val settings = FirebaseFirestoreSettings.Builder(db.firestoreSettings)
                     .setLocalCacheSettings(PersistentCacheSettings.newBuilder().build())
@@ -108,39 +93,76 @@ class FirestoreSyncService(private val context: Context) {
                 // Caso firestoreSettings já tenha sido aplicado na mesma instância da JVM
             }
 
+            SessionPreferencesManager.setFirebaseUid(context, uid)
             firestore = db
             isInitialized = true
             _syncState.value = FirestoreSyncState.SYNCED
-            Log.i(tag, "Cloud Firestore inicializado com sucesso.")
+            Log.i(tag, "Cloud Firestore ($databaseId) inicializado para usuário autenticado.")
             true
         } catch (e: Exception) {
-            Log.w(tag, "Aviso na inicialização do Cloud Firestore: ${e.message}. Usando persistência local.")
-            _syncState.value = FirestoreSyncState.LOCAL_PERSISTENCE
+            handleFirestoreError(e, OperationType.GET, "init")
+            _syncState.value = FirestoreSyncState.ERROR
             false
         }
     }
 
-    private fun ensureAnonymousFirebaseAuth() {
-        try {
-            val auth = FirebaseAuth.getInstance()
-            val currentUser = auth.currentUser
-            if (currentUser != null) {
-                SessionPreferencesManager.setFirebaseUid(context, currentUser.uid)
-            } else {
-                auth.signInAnonymously()
-                    .addOnSuccessListener { result ->
-                        result.user?.uid?.let { uid ->
-                            SessionPreferencesManager.setFirebaseUid(context, uid)
-                            Log.i(tag, "FirebaseAuth autenticado com UID seguro.")
-                        }
+    private fun sanitizeGroupCode(raw: String): String {
+        return raw.trim().uppercase().replace(Regex("[^A-Z0-9_\\-]"), "")
+    }
+
+    private fun sanitizeDocId(raw: String): String {
+        return raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
+    }
+
+    /**
+     * Garante que o documento /family_groups/{groupCode} exista e contenha o UID atual em memberUids
+     * antes de anexar listeners ou gravar em subcoleções (respeitando o Parent Gate das regras).
+     */
+    fun ensureGroupMembership(group: FamilyGroup, onReady: () -> Unit = {}) {
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanCode = sanitizeGroupCode(group.inviteCode)
+        if (cleanCode.length < 6 || !initialize()) return
+
+        val docPath = "family_groups/$cleanCode"
+        val docRef = firestore?.collection("family_groups")?.document(cleanCode) ?: return
+
+        val createPayload = hashMapOf<String, Any>(
+            "id" to sanitizeDocId(group.id.ifBlank { "group_${cleanCode.lowercase()}" }),
+            "name" to group.name.trim().ifBlank { "Minha Família" }.take(80),
+            "inviteCode" to cleanCode,
+            "adminMemberId" to sanitizeDocId(group.adminMemberId.ifBlank { uid }),
+            "ownerUid" to uid,
+            "memberUids" to listOf(uid),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        // 1. Tenta criar o documento do grupo caso ainda não exista (allow create)
+        docRef.set(createPayload)
+            .addOnSuccessListener {
+                _syncState.value = FirestoreSyncState.SYNCED
+                onReady()
+            }
+            .addOnFailureListener {
+                // 2. Se o grupo já existir, executa update com arrayUnion(uid) (Action 1 se já membro, Action 2 se ingressando)
+                val joinUpdate = hashMapOf<String, Any>(
+                    "memberUids" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(joinUpdate)
+                    .addOnSuccessListener {
+                        _syncState.value = FirestoreSyncState.SYNCED
+                        onReady()
                     }
-                    .addOnFailureListener { e ->
-                        Log.w(tag, "FirebaseAuth signInAnonymously aviso: ${e.message}")
+                    .addOnFailureListener { updateError ->
+                        handleFirestoreError(updateError, OperationType.UPDATE, docPath)
+                        _syncState.value = FirestoreSyncState.ERROR
                     }
             }
-        } catch (e: Exception) {
-            Log.w(tag, "FirebaseAuth indisponível: ${e.message}")
-        }
+    }
+
+    fun publishGroup(group: FamilyGroup) {
+        ensureGroupMembership(group)
     }
 
     /**
@@ -148,53 +170,61 @@ class FirestoreSyncService(private val context: Context) {
      * /family_groups/{groupId}/members/{member.id}
      */
     fun publishDeviceLocation(groupId: String, member: FamilyMember) {
-        if (groupId.isBlank() || !initialize()) return
-        try {
-            val fcmToken = SessionPreferencesManager.getFcmToken(context) ?: ""
-            val firebaseUid = SessionPreferencesManager.getFirebaseUid(context) ?: ""
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanMemberId = sanitizeDocId(member.id)
+        if (cleanGroup.length < 6 || cleanMemberId.isBlank() || !initialize()) return
 
-            val memberData = hashMapOf(
-                "id" to member.id,
-                "firebaseUid" to firebaseUid,
+        val docPath = "family_groups/$cleanGroup/members/$cleanMemberId"
+        try {
+            val fcmToken = (SessionPreferencesManager.getFcmToken(context) ?: "").take(512)
+            val validStatus = when (member.status) {
+                "ACTIVE", "PENDING_INVITE", "OFFLINE" -> member.status
+                else -> "ACTIVE"
+            }
+
+            val memberData = hashMapOf<String, Any>(
+                "id" to cleanMemberId,
+                "firebaseUid" to uid,
                 "fcmToken" to fcmToken,
-                "name" to member.name,
-                "relationship" to member.relationship,
-                "role" to member.role,
-                "avatarColorHex" to member.avatarColorHex,
-                "avatarInitials" to member.avatarInitials,
-                "latitude" to member.latitude,
-                "longitude" to member.longitude,
-                "batteryPercent" to member.batteryPercent,
+                "name" to member.name.trim().ifBlank { "Familiar" }.take(80),
+                "relationship" to member.relationship.trim().ifBlank { "Membro" }.take(60),
+                "role" to member.role.trim().ifBlank { "Membro" }.take(60),
+                "avatarColorHex" to member.avatarColorHex.trim().ifBlank { "#0284C7" }.take(16),
+                "avatarInitials" to member.avatarInitials.trim().ifBlank { "FM" }.take(4),
+                "latitude" to member.latitude.coerceIn(-90.0, 90.0),
+                "longitude" to member.longitude.coerceIn(-180.0, 180.0),
+                "batteryPercent" to member.batteryPercent.coerceIn(0, 100),
                 "isCharging" to member.isCharging,
                 "isOnline" to member.isOnline,
-                "speedKmh" to member.speedKmh,
-                "headingDegrees" to member.headingDegrees,
-                "lastSeenTimestamp" to member.lastSeenTimestamp,
+                "speedKmh" to member.speedKmh.toDouble().coerceIn(0.0, 500.0),
+                "headingDegrees" to member.headingDegrees.toDouble().coerceIn(-360.0, 360.0),
+                "lastSeenTimestamp" to member.lastSeenTimestamp.coerceAtLeast(0L),
                 "isGhostMode" to member.isGhostMode,
-                "ghostModeUntilMillis" to (member.ghostModeUntilMillis ?: 0L),
+                "ghostModeUntilMillis" to (member.ghostModeUntilMillis ?: 0L).coerceAtLeast(0L),
                 "isAdmin" to member.isAdmin,
-                "currentZoneName" to (member.currentZoneName ?: ""),
-                "email" to (member.email ?: ""),
-                "status" to member.status,
+                "currentZoneName" to (member.currentZoneName ?: "").take(100),
+                "email" to (member.email ?: "").take(160),
+                "status" to validStatus,
                 "isLiveSharingTemporary" to member.isLiveSharingTemporary,
-                "temporaryShareDestination" to (member.temporaryShareDestination ?: ""),
+                "temporaryShareDestination" to (member.temporaryShareDestination ?: "").take(120),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("members")
-                ?.document(member.id)
+                ?.document(cleanMemberId)
                 ?.set(memberData, SetOptions.merge())
                 ?.addOnSuccessListener {
                     _syncState.value = FirestoreSyncState.SYNCED
                 }
                 ?.addOnFailureListener { e ->
-                    Log.w(tag, "Falha ao publicar localização no Firestore: ${e.message}")
+                    handleFirestoreError(e, OperationType.WRITE, docPath)
                     _syncState.value = FirestoreSyncState.ERROR
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao publicar localização no Firestore: ${e.message}")
+            handleFirestoreError(e, OperationType.WRITE, docPath)
         }
     }
 
@@ -208,16 +238,21 @@ class FirestoreSyncService(private val context: Context) {
         onMemberRemoved: (String) -> Unit,
         onCurrentUserGhostOverride: ((Boolean) -> Unit)? = null
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        if (cleanGroup.length < 6 || !initialize()) return
         membersListener?.remove()
 
+        val collectionPath = "family_groups/$cleanGroup/members"
         try {
             membersListener = firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("members")
                 ?.addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        Log.w(tag, "Aviso listener de membros: ${error.message}")
+                        if (currentAuthenticatedUid() != null) {
+                            handleFirestoreError(error, OperationType.LIST, collectionPath)
+                            _syncState.value = FirestoreSyncState.ERROR
+                        }
                         return@addSnapshotListener
                     }
 
@@ -227,7 +262,6 @@ class FirestoreSyncService(private val context: Context) {
                         val doc = change.document
                         val memberId = doc.getString("id") ?: doc.id
 
-                        // Se o próprio documento sofreu alteração remota de Modo Fantasma pelo Administrador
                         if (memberId == currentUserId) {
                             if (change.type == DocumentChange.Type.MODIFIED) {
                                 val remoteGhost = doc.getBoolean("isGhostMode") ?: false
@@ -268,7 +302,7 @@ class FirestoreSyncService(private val context: Context) {
                     }
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao observar membros: ${e.message}")
+            handleFirestoreError(e, OperationType.LIST, collectionPath)
         }
     }
 
@@ -282,31 +316,39 @@ class FirestoreSyncService(private val context: Context) {
         latitude: Double? = null,
         longitude: Double? = null
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanAlertId = sanitizeDocId(alert.id)
+        if (cleanGroup.length < 6 || cleanAlertId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/alerts/$cleanAlertId"
         try {
-            val cleanGroup = groupId.trim().uppercase()
-            val alertData = hashMapOf(
-                "id" to alert.id,
-                "memberId" to alert.memberId,
-                "memberName" to alert.memberName,
+            val alertData = hashMapOf<String, Any>(
+                "id" to cleanAlertId,
+                "senderUid" to uid,
+                "memberId" to alert.memberId.take(128),
+                "memberName" to alert.memberName.trim().ifBlank { "Familiar" }.take(120),
                 "type" to alert.type.name,
-                "title" to alert.title,
-                "description" to alert.description,
-                "timestamp" to alert.timestamp,
+                "title" to alert.title.trim().ifBlank { "Alerta Familiar" }.take(160),
+                "description" to alert.description.take(600),
+                "timestamp" to alert.timestamp.coerceAtLeast(0L),
                 "severity" to alert.severity.name,
                 "isRead" to false,
-                "latitude" to (latitude ?: 0.0),
-                "longitude" to (longitude ?: 0.0),
+                "latitude" to (latitude ?: 0.0).coerceIn(-90.0, 90.0),
+                "longitude" to (longitude ?: 0.0).coerceIn(-180.0, 180.0),
                 "serverTime" to FieldValue.serverTimestamp()
             )
 
             firestore?.collection("family_groups")
                 ?.document(cleanGroup)
                 ?.collection("alerts")
-                ?.document(alert.id)
+                ?.document(cleanAlertId)
                 ?.set(alertData)
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.CREATE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Falha ao publicar alerta no Firestore: ${e.message}")
+            handleFirestoreError(e, OperationType.CREATE, docPath)
         }
     }
 
@@ -319,19 +361,23 @@ class FirestoreSyncService(private val context: Context) {
         latitude: Double? = null,
         longitude: Double? = null
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        if (cleanGroup.length < 6 || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/emergency_sos/latest"
         try {
-            val cleanGroup = groupId.trim().uppercase()
             publishAlert(cleanGroup, alert, latitude, longitude)
 
-            val emergencyData = hashMapOf(
+            val emergencyData = hashMapOf<String, Any>(
                 "active" to true,
-                "alertId" to alert.id,
-                "senderId" to alert.memberId,
-                "senderName" to alert.memberName,
-                "latitude" to (latitude ?: 0.0),
-                "longitude" to (longitude ?: 0.0),
-                "timestamp" to alert.timestamp,
+                "alertId" to sanitizeDocId(alert.id),
+                "senderId" to sanitizeDocId(alert.memberId.ifBlank { uid }),
+                "senderUid" to uid,
+                "senderName" to alert.memberName.trim().ifBlank { "Familiar" }.take(120),
+                "latitude" to (latitude ?: 0.0).coerceIn(-90.0, 90.0),
+                "longitude" to (longitude ?: 0.0).coerceIn(-180.0, 180.0),
+                "timestamp" to alert.timestamp.coerceAtLeast(0L),
                 "serverTime" to FieldValue.serverTimestamp()
             )
             firestore?.collection("family_groups")
@@ -339,32 +385,36 @@ class FirestoreSyncService(private val context: Context) {
                 ?.collection("emergency_sos")
                 ?.document("latest")
                 ?.set(emergencyData)
-
-            Log.i(tag, "Alerta SOS ($latitude, $longitude) publicado com sucesso no grupo $cleanGroup.")
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.WRITE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao transmitir SOS: ${e.message}")
+            handleFirestoreError(e, OperationType.WRITE, docPath)
         }
     }
 
     /**
      * Observa alertas da família em tempo real.
-     * Informa se o alerta é recém-disparado (`isLiveEvent = true`) para acionar sirene/notificação.
      */
     fun startObservingAlerts(
         groupId: String,
         onAlertReceived: (AlertEvent, Boolean) -> Unit
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        if (cleanGroup.length < 6 || !initialize()) return
         alertsListener?.remove()
         val listenerAttachedAt = System.currentTimeMillis()
+        val collectionPath = "family_groups/$cleanGroup/alerts"
 
         try {
             alertsListener = firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("alerts")
                 ?.addSnapshotListener { snapshot, error ->
                     if (error != null) {
-                        Log.w(tag, "Aviso listener de alertas: ${error.message}")
+                        if (currentAuthenticatedUid() != null) {
+                            handleFirestoreError(error, OperationType.LIST, collectionPath)
+                        }
                         return@addSnapshotListener
                     }
 
@@ -379,12 +429,12 @@ class FirestoreSyncService(private val context: Context) {
                                 id = doc.getString("id") ?: doc.id,
                                 memberId = doc.getString("memberId") ?: "",
                                 memberName = doc.getString("memberName") ?: "Familiar",
-                                type = try { AlertType.valueOf(typeStr) } catch (_: Exception) { AlertType.SOS },
+                                type = AlertType.entries.firstOrNull { it.name == typeStr } ?: AlertType.SOS,
                                 title = doc.getString("title") ?: "Alerta Familiar",
                                 description = doc.getString("description") ?: "",
                                 timestamp = ts,
                                 isRead = doc.getBoolean("isRead") ?: false,
-                                severity = try { AlertSeverity.valueOf(severityStr) } catch (_: Exception) { AlertSeverity.CRITICAL }
+                                severity = AlertSeverity.entries.firstOrNull { it.name == severityStr } ?: AlertSeverity.CRITICAL
                             )
                             val isLiveEvent = ts >= (listenerAttachedAt - 30_000L)
                             onAlertReceived(alert, isLiveEvent)
@@ -392,7 +442,7 @@ class FirestoreSyncService(private val context: Context) {
                     }
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao observar alertas: ${e.message}")
+            handleFirestoreError(e, OperationType.LIST, collectionPath)
         }
     }
 
@@ -400,40 +450,56 @@ class FirestoreSyncService(private val context: Context) {
      * Sincronização em tempo real de Zonas Seguras (Geofences) da família
      */
     fun publishSafeZone(groupId: String, zone: SafeZone) {
-        if (groupId.isBlank() || !initialize()) return
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanZoneId = sanitizeDocId(zone.id)
+        if (cleanGroup.length < 6 || cleanZoneId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/safe_zones/$cleanZoneId"
         try {
-            val data = hashMapOf(
-                "id" to zone.id,
-                "name" to zone.name,
-                "category" to zone.category,
-                "latitude" to zone.latitude,
-                "longitude" to zone.longitude,
-                "radiusMeters" to zone.radiusMeters,
+            val data = hashMapOf<String, Any>(
+                "id" to cleanZoneId,
+                "ownerUid" to uid,
+                "name" to zone.name.trim().ifBlank { "Zona Segura" }.take(80),
+                "category" to zone.category.trim().ifBlank { "Casa" }.take(40),
+                "latitude" to zone.latitude.coerceIn(-90.0, 90.0),
+                "longitude" to zone.longitude.coerceIn(-180.0, 180.0),
+                "radiusMeters" to zone.radiusMeters.coerceIn(10.0, 50000.0),
                 "alertOnEnter" to zone.alertOnEnter,
                 "alertOnExit" to zone.alertOnExit,
-                "colorHex" to zone.colorHex,
+                "colorHex" to zone.colorHex.trim().ifBlank { "#10B981" }.take(16),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("safe_zones")
-                ?.document(zone.id)
+                ?.document(cleanZoneId)
                 ?.set(data, SetOptions.merge())
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.WRITE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao publicar zona segura: ${e.message}")
+            handleFirestoreError(e, OperationType.WRITE, docPath)
         }
     }
 
     fun deleteSafeZone(groupId: String, zoneId: String) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanZoneId = sanitizeDocId(zoneId)
+        if (cleanGroup.length < 6 || cleanZoneId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/safe_zones/$cleanZoneId"
         try {
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("safe_zones")
-                ?.document(zoneId)
+                ?.document(cleanZoneId)
                 ?.delete()
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.DELETE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao remover zona segura da nuvem: ${e.message}")
+            handleFirestoreError(e, OperationType.DELETE, docPath)
         }
     }
 
@@ -442,15 +508,22 @@ class FirestoreSyncService(private val context: Context) {
         onZoneUpdated: (SafeZone) -> Unit,
         onZoneRemoved: (String) -> Unit
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        if (cleanGroup.length < 6 || !initialize()) return
         zonesListener?.remove()
 
+        val collectionPath = "family_groups/$cleanGroup/safe_zones"
         try {
             zonesListener = firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("safe_zones")
                 ?.addSnapshotListener { snapshot, error ->
-                    if (error != null) return@addSnapshotListener
+                    if (error != null) {
+                        if (currentAuthenticatedUid() != null) {
+                            handleFirestoreError(error, OperationType.LIST, collectionPath)
+                        }
+                        return@addSnapshotListener
+                    }
                     snapshot?.documentChanges?.forEach { change ->
                         val doc = change.document
                         val zoneId = doc.getString("id") ?: doc.id
@@ -475,7 +548,7 @@ class FirestoreSyncService(private val context: Context) {
                     }
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao observar zonas seguras: ${e.message}")
+            handleFirestoreError(e, OperationType.LIST, collectionPath)
         }
     }
 
@@ -483,49 +556,65 @@ class FirestoreSyncService(private val context: Context) {
      * Sincronização em tempo real de Compromissos da Agenda Familiar
      */
     fun publishCalendarEvent(groupId: String, event: FamilyCalendarEvent) {
-        if (groupId.isBlank() || !initialize()) return
+        val uid = currentAuthenticatedUid() ?: return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanEventId = sanitizeDocId(event.id)
+        if (cleanGroup.length < 6 || cleanEventId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/calendar_events/$cleanEventId"
         try {
-            val data = hashMapOf(
-                "id" to event.id,
-                "title" to event.title,
-                "description" to event.description,
-                "dateMillis" to event.dateMillis,
-                "timeString" to event.timeString,
-                "endTimeString" to (event.endTimeString ?: ""),
+            val data = hashMapOf<String, Any>(
+                "id" to cleanEventId,
+                "ownerUid" to uid,
+                "title" to event.title.trim().ifBlank { "Compromisso" }.take(120),
+                "description" to event.description.take(600),
+                "dateMillis" to event.dateMillis.coerceAtLeast(0L),
+                "timeString" to event.timeString.trim().ifBlank { "12:00" }.take(16),
+                "endTimeString" to (event.endTimeString ?: "").take(16),
                 "recurrenceType" to event.recurrenceType.name,
-                "recurrenceDaysOfWeek" to event.recurrenceDaysOfWeek,
-                "locationName" to (event.locationName ?: ""),
-                "safeZoneId" to (event.safeZoneId ?: ""),
-                "assignedMemberId" to (event.assignedMemberId ?: ""),
-                "assignedMemberName" to (event.assignedMemberName ?: ""),
-                "invitedMemberIds" to event.invitedMemberIds,
-                "invitedMemberNames" to event.invitedMemberNames,
-                "category" to event.category,
+                "recurrenceDaysOfWeek" to event.recurrenceDaysOfWeek.take(7),
+                "locationName" to (event.locationName ?: "").take(120),
+                "safeZoneId" to (event.safeZoneId ?: "").take(128),
+                "assignedMemberId" to (event.assignedMemberId ?: "").take(128),
+                "assignedMemberName" to (event.assignedMemberName ?: "").take(80),
+                "invitedMemberIds" to event.invitedMemberIds.take(15),
+                "invitedMemberNames" to event.invitedMemberNames.take(15),
+                "category" to event.category.trim().ifBlank { "Geral" }.take(40),
                 "isCompleted" to event.isCompleted,
                 "reminderEnabled" to event.reminderEnabled,
-                "reminderMinutesBefore" to event.reminderMinutesBefore,
+                "reminderMinutesBefore" to event.reminderMinutesBefore.coerceIn(0, 10080),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("calendar_events")
-                ?.document(event.id)
+                ?.document(cleanEventId)
                 ?.set(data, SetOptions.merge())
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.WRITE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao publicar evento na nuvem: ${e.message}")
+            handleFirestoreError(e, OperationType.WRITE, docPath)
         }
     }
 
     fun deleteCalendarEvent(groupId: String, eventId: String) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanEventId = sanitizeDocId(eventId)
+        if (cleanGroup.length < 6 || cleanEventId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/calendar_events/$cleanEventId"
         try {
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("calendar_events")
-                ?.document(eventId)
+                ?.document(cleanEventId)
                 ?.delete()
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.DELETE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao remover evento da nuvem: ${e.message}")
+            handleFirestoreError(e, OperationType.DELETE, docPath)
         }
     }
 
@@ -534,28 +623,32 @@ class FirestoreSyncService(private val context: Context) {
         onEventUpdated: (FamilyCalendarEvent) -> Unit,
         onEventRemoved: (String) -> Unit
     ) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        if (cleanGroup.length < 6 || !initialize()) return
         calendarListener?.remove()
 
+        val collectionPath = "family_groups/$cleanGroup/calendar_events"
         try {
             calendarListener = firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("calendar_events")
                 ?.addSnapshotListener { snapshot, error ->
-                    if (error != null) return@addSnapshotListener
+                    if (error != null) {
+                        if (currentAuthenticatedUid() != null) {
+                            handleFirestoreError(error, OperationType.LIST, collectionPath)
+                        }
+                        return@addSnapshotListener
+                    }
                     snapshot?.documentChanges?.forEach { change ->
                         val doc = change.document
                         val eventId = doc.getString("id") ?: doc.id
                         if (change.type == DocumentChange.Type.REMOVED) {
                             onEventRemoved(eventId)
                         } else {
-                            @Suppress("UNCHECKED_CAST")
                             val daysRaw = (doc.get("recurrenceDaysOfWeek") as? List<*>)
                                 ?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
-                            @Suppress("UNCHECKED_CAST")
                             val invitedIds = (doc.get("invitedMemberIds") as? List<*>)
                                 ?.mapNotNull { it?.toString() } ?: emptyList()
-                            @Suppress("UNCHECKED_CAST")
                             val invitedNames = (doc.get("invitedMemberNames") as? List<*>)
                                 ?.mapNotNull { it?.toString() } ?: emptyList()
 
@@ -567,7 +660,7 @@ class FirestoreSyncService(private val context: Context) {
                                 dateMillis = doc.getLong("dateMillis") ?: System.currentTimeMillis(),
                                 timeString = doc.getString("timeString") ?: "12:00",
                                 endTimeString = doc.getString("endTimeString")?.takeIf { it.isNotBlank() },
-                                recurrenceType = runCatching { EventRecurrenceType.valueOf(recStr) }.getOrDefault(EventRecurrenceType.NONE),
+                                recurrenceType = EventRecurrenceType.entries.firstOrNull { it.name == recStr } ?: EventRecurrenceType.NONE,
                                 recurrenceDaysOfWeek = daysRaw,
                                 locationName = doc.getString("locationName")?.takeIf { it.isNotBlank() },
                                 safeZoneId = doc.getString("safeZoneId")?.takeIf { it.isNotBlank() },
@@ -585,29 +678,7 @@ class FirestoreSyncService(private val context: Context) {
                     }
                 }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao observar agenda da família: ${e.message}")
-        }
-    }
-
-    /**
-     * Publica os metadados do grupo familiar usando o código de convite como chave canônica
-     */
-    fun publishGroup(group: FamilyGroup) {
-        if (group.inviteCode.isBlank() || !initialize()) return
-        try {
-            val cleanCode = group.inviteCode.trim().uppercase()
-            val groupData = hashMapOf(
-                "id" to group.id,
-                "name" to group.name,
-                "inviteCode" to cleanCode,
-                "adminMemberId" to group.adminMemberId,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            firestore?.collection("family_groups")
-                ?.document(cleanCode)
-                ?.set(groupData, SetOptions.merge())
-        } catch (e: Exception) {
-            Log.e(tag, "Erro ao publicar grupo familiar: ${e.message}")
+            handleFirestoreError(e, OperationType.LIST, collectionPath)
         }
     }
 
@@ -615,15 +686,22 @@ class FirestoreSyncService(private val context: Context) {
      * Remove um membro do grupo no Cloud Firestore
      */
     fun removeMember(groupId: String, memberId: String) {
-        if (groupId.isBlank() || !initialize()) return
+        val cleanGroup = sanitizeGroupCode(groupId)
+        val cleanMemberId = sanitizeDocId(memberId)
+        if (cleanGroup.length < 6 || cleanMemberId.isBlank() || !initialize()) return
+
+        val docPath = "family_groups/$cleanGroup/members/$cleanMemberId"
         try {
             firestore?.collection("family_groups")
-                ?.document(groupId.trim().uppercase())
+                ?.document(cleanGroup)
                 ?.collection("members")
-                ?.document(memberId)
+                ?.document(cleanMemberId)
                 ?.delete()
+                ?.addOnFailureListener { e ->
+                    handleFirestoreError(e, OperationType.DELETE, docPath)
+                }
         } catch (e: Exception) {
-            Log.e(tag, "Erro ao remover membro do Firestore: ${e.message}")
+            handleFirestoreError(e, OperationType.DELETE, docPath)
         }
     }
 

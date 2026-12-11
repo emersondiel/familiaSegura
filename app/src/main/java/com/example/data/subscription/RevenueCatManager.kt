@@ -39,6 +39,8 @@ object RevenueCatManager {
         return key.isNotBlank() &&
                 !key.startsWith("goog_mock") &&
                 !key.contains("SUA_CHAVE", ignoreCase = true) &&
+                !key.contains("YOUR_", ignoreCase = true) &&
+                !key.contains("PLACEHOLDER", ignoreCase = true) &&
                 key.length >= 25
     }
 

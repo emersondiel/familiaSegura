@@ -114,8 +114,9 @@ fun MapScreen(
     onStopTemporaryShare: () -> Unit = {},
     onExtendTemporaryShare: (minutes: Int) -> Unit = {}
 ) {
+    val isGoogleMapsKeyValid = remember { hasValidGoogleMapsApiKey() }
     var batteryMenuExpanded by remember { mutableStateOf(false) }
-    var useGoogleMapsSdk by remember { mutableStateOf(true) }
+    var useGoogleMapsSdk by remember { mutableStateOf(isGoogleMapsKeyValid) }
     var hasBypassedPermission by remember { mutableStateOf(false) }
     var showCityLocationDialog by remember { mutableStateOf(false) }
 
@@ -127,18 +128,6 @@ fun MapScreen(
         val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (fineGranted || coarseGranted) {
             onRequestRealGps()
-        }
-    }
-
-    // Solicitar automaticamente na abertura do mapa se ainda não concedida
-    LaunchedEffect(isLocationPermissionGranted) {
-        if (!isLocationPermissionGranted && !hasBypassedPermission) {
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
         }
     }
 
@@ -163,8 +152,8 @@ fun MapScreen(
         )
     } else {
         Box(modifier = modifier.fillMaxSize()) {
-        // 1. Central Map Canvas (Google Maps SDK nativo como padrão)
-        if (useGoogleMapsSdk) {
+        // 1. Central Map Canvas (Google Maps SDK quando chave válida está configurada, ou OpenStreetMap)
+        if (useGoogleMapsSdk && isGoogleMapsKeyValid) {
             GoogleMap(
                 userLocation = state.realUserLocation,
                 members = state.members,
@@ -300,33 +289,35 @@ fun MapScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(4.dp))
+                        // Alternar entre Google Maps SDK e OpenStreetMap (exibido somente se MAPS_API_KEY válida estiver configurada)
+                        if (isGoogleMapsKeyValid) {
+                            Spacer(modifier = Modifier.width(4.dp))
 
-                        // Alternar entre Google Maps SDK e OpenStreetMap
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (useGoogleMapsSdk) Color(0xFF4285F4).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, if (useGoogleMapsSdk) Color(0xFF4285F4) else Color.Transparent),
-                            modifier = Modifier
-                                .clickable { useGoogleMapsSdk = !useGoogleMapsSdk }
-                                .testTag("toggle_map_sdk_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (useGoogleMapsSdk) Color(0xFF4285F4).copy(alpha = 0.15f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, if (useGoogleMapsSdk) Color(0xFF4285F4) else Color.Transparent),
+                                modifier = Modifier
+                                    .clickable { useGoogleMapsSdk = !useGoogleMapsSdk }
+                                    .testTag("toggle_map_sdk_button")
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(if (useGoogleMapsSdk) Color(0xFF4285F4) else Color(0xFF10B981), CircleShape)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (useGoogleMapsSdk) "Google" else "OSM",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (useGoogleMapsSdk) Color(0xFF1A73E8) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .background(if (useGoogleMapsSdk) Color(0xFF4285F4) else Color(0xFF10B981), CircleShape)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (useGoogleMapsSdk) "Google" else "OSM",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (useGoogleMapsSdk) Color(0xFF1A73E8) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
 
@@ -1046,4 +1037,14 @@ fun MemberMiniCard(
             )
         }
     }
+}
+
+private fun hasValidGoogleMapsApiKey(): Boolean {
+    val key = com.example.BuildConfig.MAPS_API_KEY.trim()
+    return key.isNotBlank() &&
+        key.startsWith("AIza") &&
+        key.length >= 30 &&
+        !key.contains("YOUR_", ignoreCase = true) &&
+        !key.contains("PLACEHOLDER", ignoreCase = true) &&
+        !key.contains("SUA_CHAVE", ignoreCase = true)
 }
